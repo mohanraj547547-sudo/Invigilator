@@ -525,6 +525,7 @@
         </div>
       </div>
       <button class="btn ghost" id="topAdd" title="Add Exam (Ctrl+N)">+ Add</button>
+      <button class="btn ghost" id="exportBackupBtn" title="Download backup for this account">⬇ Backup</button>
       <div class="userChip" id="userChip"><span id="userLabel">MohanRaj</span><div class="avatar" id="userAvatar">M</div></div>
       <button class="btn danger" id="logoutBtn">Logout</button>
     </div>
@@ -606,19 +607,70 @@
    ═══════════════════════════════════════════════════════════════ */
 
 const LS = { users:'invigilator_diary_users_v6', brand:'invigilator_diary_brand_v6', exams:'invigilator_diary_exams_v6', session:'invigilator_diary_session_v6', viewMode:'invigilator_diary_viewMode_v6', database:'gcu_student_db', accessKeys:'gcu_access_keys', folders:'gcu_folders' };
+const SERVER_BOOT = window.__INVIGILATOR_BOOTSTRAP__ || null;
 const DEFAULT_ADDRESS = '16th KM, Old Madras Rd, Battarahalli, Bengaluru, Karnataka 560049';
 const DEFAULT_ROWS_PER_PAGE = 27;
 const DEFAULT_EXTRA_ROWS = 0;
 
-function loadLS(k, f) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : f; } catch (e) { console.error('[loadLS] error', k, e); return f; } }
-function saveLS(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { console.error('[saveLS] error', k, e); return false; } }
+function loadLS(k, f) {
+  if (SERVER_BOOT?.remote && SERVER_BOOT.authenticated && k !== LS.users) {
+    return Object.prototype.hasOwnProperty.call(SERVER_BOOT.data, k) ? SERVER_BOOT.data[k] : f;
+  }
+  if (SERVER_BOOT?.remote && k === LS.users) return SERVER_BOOT.users || f;
+  try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : f; } catch (e) { console.error('[loadLS] error', k, e); return f; }
+}
+let remoteSaveQueue = Promise.resolve();
+let remoteSaveFailureShown = false;
+let remoteRevisions = SERVER_BOOT?.revisions || {};
+function saveLS(k, v) {
+  try { localStorage.setItem(k, JSON.stringify(v)); }
+  catch (e) { console.error('[saveLS] error', k, e); return false; }
+  if (SERVER_BOOT?.remote && SERVER_BOOT.authenticated && k !== LS.users) {
+    remoteSaveQueue = remoteSaveQueue.then(async () => {
+      const response = await fetch('/api/storage', {
+        method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key: k, value: v, expected: remoteRevisions[k] || {} })
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || `Storage save failed (${response.status})`);
+      remoteRevisions[k] = result.revisions || remoteRevisions[k] || {};
+      const status = document.getElementById('saveStatus');
+      if (status) { status.textContent = '✓ saved to PC'; status.style.color = '#22c55e'; }
+      remoteSaveFailureShown = false;
+    }).catch(error => {
+      console.error('[server storage] save failed', error);
+      const status = document.getElementById('saveStatus');
+      if (status) { status.textContent = '⚠ server save failed'; status.style.color = '#ef4444'; }
+      if (!remoteSaveFailureShown && typeof toast === 'function') {
+        remoteSaveFailureShown = true;
+        toast(error.message || 'Could not save to the PC server. Check connection before leaving.', 'error');
+      }
+    });
+  }
+  return true;
+}
 
-let usersDB = loadLS(LS.users, [
+let usersDB = SERVER_BOOT?.remote ? (SERVER_BOOT.users || []) : loadLS(LS.users, [
   { username: 'MohanRaj', role: 'admin' }
 ]);
 const removedUsernames = new Set(['bharath', 'prasad', 'shiva']);
 usersDB = usersDB.filter(user => !removedUsernames.has(String(user.username || '').toLowerCase()));
-function saveUsersDB() { return saveLS(LS.users, usersDB); }
+function saveUsersDB() {
+  if (!SERVER_BOOT?.remote || !SERVER_BOOT.authenticated) return saveLS(LS.users, usersDB);
+  try { localStorage.setItem(LS.users, JSON.stringify(usersDB)); }
+  catch (error) { console.error('[saveUsersDB] local cache failed', error); }
+  return fetch('/api/users', {
+    method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ users: usersDB.map(({ username, role, rights }) => ({ username, role, rights })) })
+  }).then(async response => {
+    if (!response.ok) throw new Error((await response.json()).error || 'Could not save users to the PC server.');
+    return true;
+  }).catch(error => {
+    console.error('[server users] save failed', error);
+    toast(error.message || 'Could not save users to the PC server.', 'error');
+    return false;
+  });
+}
 
 const PASSWORD_ITERATIONS = 100000;
 const PASSWORD_SALT = 'GCU-Invigilator-v1';
@@ -633,6 +685,15 @@ async function setUserPassword(username, password) {
   if (!password || password.length < 6) throw new Error('Password must be at least 6 characters.');
   const user = usersDB.find(u => u.username === username);
   if (!user) throw new Error('User not found.');
+  if (SERVER_BOOT?.remote && SERVER_BOOT.authenticated) {
+    const response = await fetch('/api/users/password', {
+      method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password })
+    });
+    if (!response.ok) throw new Error((await response.json()).error || 'Could not set password.');
+    user.passwordSet = true;
+    return;
+  }
   const saltBytes = crypto.getRandomValues(new Uint8Array(16));
   const salt = bytesToHex(saltBytes);
   user.passwordSalt = salt;
@@ -641,7 +702,7 @@ async function setUserPassword(username, password) {
 }
 
 const adminUser = usersDB.find(u => u.username === 'MohanRaj');
-if (adminUser && !adminUser.passwordHash) {
+if (!SERVER_BOOT?.remote && adminUser && !adminUser.passwordHash) {
   adminUser.passwordSalt = PASSWORD_SALT;
   adminUser.passwordHash = 'abf848b9d1bb3d90e697c2df02ccb41df969befec5bc0a600ab32f48409608a9';
   saveUsersDB();
@@ -856,7 +917,17 @@ function enterApp(celebrate = true) {
   if (celebrate) launchConfetti();
 }
 
-function logout() { safeSession('del'); safeSession('set-user', ''); appRoot.classList.add('hidden'); loginScreen.classList.remove('hidden'); loginErr.classList.add('hidden'); populateUserDropdown(); document.getElementById('loginPassword').value = ''; if (usersDB.length > 1) showLoginUserPicker(); else loginEmail.focus(); }
+async function logout() {
+  if (SERVER_BOOT?.remote) {
+    await fetch('/api/logout', { method: 'POST', credentials: 'same-origin' });
+    location.reload();
+    return;
+  }
+  safeSession('del'); safeSession('set-user', '');
+  appRoot.classList.add('hidden'); loginScreen.classList.remove('hidden'); loginErr.classList.add('hidden');
+  populateUserDropdown(); document.getElementById('loginPassword').value = '';
+  if (usersDB.length > 1) showLoginUserPicker(); else loginEmail.focus();
+}
 loginForm.addEventListener('submit', e => {
   e.preventDefault();
   const username = loginEmail.value;
@@ -865,6 +936,27 @@ loginForm.addEventListener('submit', e => {
   const user = usersDB.find(u => u.username === username);
   if (!user) { showLoginError('User not found.'); return; }
   if (!password) { showLoginError('Please enter your password.'); return; }
+  if (SERVER_BOOT?.remote) {
+    const passwordInput = document.getElementById('loginPassword');
+    const submitButton = loginForm.querySelector('button[type="submit"]');
+    passwordInput.disabled = true;
+    submitButton.disabled = true;
+    loginErr.classList.add('hidden');
+    fetch('/api/login', {
+      method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password })
+    }).then(async response => {
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Sign-in failed.');
+      location.reload();
+    }).catch(error => {
+      passwordInput.disabled = false;
+      submitButton.disabled = false;
+      passwordInput.value = '';
+      showLoginError(error.message || 'Could not connect to the PC server.');
+    });
+    return;
+  }
   if (!user.passwordHash || !user.passwordSalt) { showLoginError('Password is not set for this account. Ask an admin to set it.'); return; }
   const passwordInput = document.getElementById('loginPassword');
   passwordInput.disabled = true;
@@ -885,6 +977,61 @@ loginForm.addEventListener('submit', e => {
 document.getElementById('logoutBtn').addEventListener('click', () => { if (confirm('Log out?')) logout(); });
 function showLoginError(msg) { loginErr.textContent = msg; loginErr.classList.remove('hidden'); }
 
+function downloadAccountBackup() {
+  if (!currentUser) return;
+  const username = currentUser.username;
+  const exams = state.exams
+    .filter(exam => (exam.owner || 'MohanRaj') === username)
+    .map(exam => JSON.parse(JSON.stringify(exam)));
+  const folders = JSON.parse(JSON.stringify(getUserFolderTree(username)));
+  const data = {
+    [LS.exams]: exams,
+    [LS.folders]: folders,
+    [LS.viewMode]: state.viewMode
+  };
+  if (currentUser.role === 'admin') {
+    data[LS.brand] = { ...branding };
+    data[LS.database] = state.database;
+    data[LS.accessKeys] = state.accessKeys;
+  }
+  const backup = { __type: 'invigilator_account_backup', __version: 1, exportedAt: new Date().toISOString(), username, data };
+  const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `invigilator-backup-${username.replace(/[^a-z0-9_-]/gi, '-')}-${new Date().toISOString().slice(0,10)}.json`;
+  document.body.appendChild(link); link.click(); link.remove(); URL.revokeObjectURL(url);
+  toast('Account backup downloaded. Keep it private.', 'success');
+}
+document.getElementById('exportBackupBtn').addEventListener('click', downloadAccountBackup);
+async function importServerBackup(event) {
+  const input = event.target;
+  const file = input.files?.[0];
+  if (!file) return;
+  try {
+    const backup = JSON.parse(await file.text());
+    if (backup.__type !== 'invigilator_account_backup' || backup.__version !== 1 || !backup.username || !backup.data || typeof backup.data !== 'object') {
+      throw new Error('This is not a supported Invigilator account backup.');
+    }
+    if (!usersDB.some(user => user.username === backup.username)) {
+      throw new Error(`Create the "${backup.username}" account first, then import its backup.`);
+    }
+    if (!confirm(`Import backup for ${backup.username}? Existing saved data for that account will be replaced.`)) return;
+    const response = await fetch('/api/migration', {
+      method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(backup)
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'Backup import failed.');
+    toast(`Backup imported for ${backup.username}`, 'success');
+    setTimeout(() => location.reload(), 700);
+  } catch (error) {
+    toast(error.message || 'Could not import backup.', 'error');
+  } finally {
+    input.value = '';
+  }
+}
+
 const state = { exams: [], folders: [], view: 'diary', search: '', lettersOn: true, viewMode: loadLS(LS.viewMode, 'detailed') || 'detailed', activeSlot: 'all', database: {}, accessKeys: {} };
 function saveViewMode() { saveLS(LS.viewMode, state.viewMode); }
 const UNDO = { stack: [], max: 30 };
@@ -901,7 +1048,11 @@ function saveExams() {
   if (st) {
     st.textContent = ok ? '✓ saved' : '⚠ save failed';
     st.style.color = ok ? '#22c55e' : '#ef4444';
-    setTimeout(() => { st.textContent = ok ? 'saved' : 'save failed'; st.style.color = '#94a3b8'; }, 1500);
+    setTimeout(() => {
+      if (remoteSaveFailureShown) return;
+      st.textContent = ok ? (SERVER_BOOT?.remote ? 'saved to PC' : 'saved') : 'save failed';
+      st.style.color = '#94a3b8';
+    }, 1500);
   }
   if (!ok) console.error('[saveExams] localStorage write failed');
 }
@@ -998,10 +1149,15 @@ function renderUsersMode() {
     const rights = getRights(u);
     const rightCount = Object.values(rights).filter(Boolean).length;
     const isAdmin = u.role === 'admin';
-    const passwordStatus = u.passwordHash ? '<span style="color:#059669;font-weight:700;">Set</span>' : '<span style="color:#dc2626;font-weight:700;">Not set</span>';
+    const passwordStatus = u.passwordSet || u.passwordHash ? '<span style="color:#059669;font-weight:700;">Set</span>' : '<span style="color:#dc2626;font-weight:700;">Not set</span>';
     return `<tr style="border-bottom:1px solid #e2e8f0;"><td style="padding:10px 8px;font-weight:600;">${esc(u.username)}</td><td style="padding:10px 8px;">${isAdmin ? '<span class="badge" style="background:#4f46e5;">Admin</span>' : '<span class="badge" style="background:#64748b;">User</span>'}</td><td style="padding:10px 8px;text-align:center;">${passwordStatus}</td><td style="padding:10px 8px;text-align:center;">${rightCount}/${ALL_RIGHTS.length}</td><td style="padding:10px 8px;text-align:right;white-space:nowrap;"><button class="btn subtle mini" onclick="setUserPasswordDialog('${esc(u.username)}')">🔑 Password</button> <button class="btn subtle mini" onclick="editUserRights('${esc(u.username)}')">⚙ Rights</button> ${u.username !== 'MohanRaj' ? `<button class="btn danger mini" onclick="removeUser('${esc(u.username)}')">Remove</button>` : ''}</td></tr>`;
   }).join('');
-  document.getElementById('editor').innerHTML = `<div class="card"><div class="card-head">👥 User Management</div><div class="card-body"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;"><p style="font-size:12px; color:#64748b;margin:0;">Add users, set passwords, and assign permissions.</p><button class="btn primary mini" onclick="addUserDialog()">+ Add User</button></div><div style="margin-top:10px;overflow-x:auto;"><table style="width:100%; border-collapse:collapse; font-size:13px;"><thead><tr style="border-bottom:2px solid #cbd5e1;"><th style="text-align:left; padding:8px;">Username</th><th style="text-align:left; padding:8px;">Role</th><th style="text-align:center; padding:8px;">Password</th><th style="text-align:center; padding:8px;">Rights</th><th style="text-align:right; padding:8px;">Action</th></tr></thead><tbody>${rows}</tbody></table></div></div></div><div id="rightsEditorMount"></div>`;
+  const migrationControls = SERVER_BOOT?.remote && currentUser.role === 'admin'
+    ? '<button class="btn subtle mini" id="importServerBackupBtn">📥 Import Browser Backup</button><input id="migrationBackupInput" type="file" class="hidden" accept=".json,application/json"><div style="font-size:11px;color:#64748b;margin-bottom:8px;">Export a backup from each old browser/device, add its user here, then import that user’s file.</div>'
+    : '';
+  document.getElementById('editor').innerHTML = `<div class="card"><div class="card-head">👥 User Management</div><div class="card-body"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:10px;"><p style="font-size:12px; color:#64748b;margin:0;">Add users, set passwords, and assign permissions.</p><div style="display:flex;gap:6px;">${migrationControls}<button class="btn primary mini" onclick="addUserDialog()">+ Add User</button></div></div><div style="margin-top:10px;overflow-x:auto;"><table style="width:100%; border-collapse:collapse; font-size:13px;"><thead><tr style="border-bottom:2px solid #cbd5e1;"><th style="text-align:left; padding:8px;">Username</th><th style="text-align:left; padding:8px;">Role</th><th style="text-align:center; padding:8px;">Password</th><th style="text-align:center; padding:8px;">Rights</th><th style="text-align:right; padding:8px;">Action</th></tr></thead><tbody>${rows}</tbody></table></div></div></div><div id="rightsEditorMount"></div>`;
+  document.getElementById('importServerBackupBtn')?.addEventListener('click', () => document.getElementById('migrationBackupInput').click());
+  document.getElementById('migrationBackupInput')?.addEventListener('change', importServerBackup);
 }
 window.removeUser = function(u) {
   if (!hasRight('manage_users')) { toast('⛔ No permission.', 'error'); return; }
@@ -1024,7 +1180,16 @@ window.addUserDialog = function() {
   const role = String(roleChoice || 'USER').trim().toUpperCase() === 'ADMIN' ? 'admin' : 'user';
   const user = { username, role, rights: role === 'admin' ? { ...DEFAULT_ADMIN_RIGHTS } : { ...DEFAULT_USER_RIGHTS } };
   usersDB.push(user);
-  setUserPassword(username, password).then(() => { saveUsersDB(); renderUsersMode(); populateUserDropdown(); toast(`User ${username} added`, 'success'); }).catch(err => { usersDB.pop(); toast(err.message || 'Could not create user', 'error'); });
+  Promise.resolve(saveUsersDB()).then(saved => {
+    if (saved === false) throw new Error('Could not create user.');
+    return setUserPassword(username, password);
+  }).then(() => {
+    saveUsersDB(); renderUsersMode(); populateUserDropdown(); toast(`User ${username} added`, 'success');
+  }).catch(err => {
+    usersDB = usersDB.filter(existing => existing !== user);
+    saveUsersDB(); renderUsersMode(); populateUserDropdown();
+    toast(err.message || 'Could not create user', 'error');
+  });
 };
 window.setUserPasswordDialog = async function(username) {
   if (!hasRight('manage_users')) { toast('⛔ No permission.', 'error'); return; }
@@ -2069,7 +2234,14 @@ state.accessKeys = loadLS(LS.accessKeys, {});
 updateBranding();
 populateUserDropdown();
 
-if (safeSession('get') === 'active') {
+if (SERVER_BOOT?.remote && SERVER_BOOT.authenticated) {
+  const signedInUser = usersDB.find(user => user.username === SERVER_BOOT.currentUser);
+  if (signedInUser) {
+    currentUser = signedInUser;
+    loginEmail.value = signedInUser.username;
+    enterApp(false);
+  }
+} else if (!SERVER_BOOT?.remote && safeSession('get') === 'active') {
   const username = safeSession('get-user');
   const savedUser = usersDB.find(user => user.username === username);
   if (savedUser) {
