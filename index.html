@@ -813,14 +813,14 @@ function launchConfetti() {
   }
 }
 
-function enterApp() {
+function enterApp(celebrate = true) {
   loginScreen.classList.add('hidden'); appRoot.classList.remove('hidden');
   document.getElementById('userLabel').textContent = currentUser.username;
   document.getElementById('userChip').title = currentUser.username;
   document.getElementById('userAvatar').textContent = (currentUser.username.charAt(0)||'?').toUpperCase();
   applyRightsToUI();
   loadExamsFromStorage(); loadFoldersFromStorage(); renderEditor(); renderPreview(); updateBranding();
-  launchConfetti();
+  if (celebrate) launchConfetti();
 }
 
 function logout() { safeSession('del'); safeSession('set-user', ''); appRoot.classList.add('hidden'); loginScreen.classList.remove('hidden'); loginErr.classList.add('hidden'); populateUserDropdown(); document.getElementById('loginPassword').value = ''; loginEmail.focus(); }
@@ -2036,11 +2036,23 @@ state.accessKeys = loadLS(LS.accessKeys, {});
 updateBranding();
 populateUserDropdown();
 
-safeSession('del');
-safeSession('set-user', '');
-if (usersDB.length) loginEmail.value = usersDB[0].username;
-document.getElementById('loginPassword').value = '';
-loginEmail.focus();
+if (safeSession('get') === 'active') {
+  const username = safeSession('get-user');
+  const savedUser = usersDB.find(user => user.username === username);
+  if (savedUser) {
+    currentUser = savedUser;
+    loginEmail.value = username;
+    enterApp(false);
+  } else {
+    safeSession('del');
+    safeSession('set-user', '');
+  }
+}
+if (!currentUser) {
+  if (usersDB.length) loginEmail.value = usersDB[0].username;
+  document.getElementById('loginPassword').value = '';
+  loginEmail.focus();
+}
 </script>
 </body>
 </html>
