@@ -664,7 +664,8 @@ function getRights(user) {
 }
 function hasRight(key) { if (!currentUser) return false; return !!getRights(currentUser)[key]; }
 
-const branding = Object.assign({ logoUrl: '', logoDataUrl: '', institution: 'Garden City University', address: DEFAULT_ADDRESS, customInstitutions: [], collapsed: true, diaryHeaderLabel: 'Invigilation Diary' }, loadLS(LS.brand, {}));
+const branding = Object.assign({ logoUrl: 'https://www.factstranscript.in/uploads/universities/Garden-City-University.png', logoDataUrl: '', institution: 'Garden City University', address: DEFAULT_ADDRESS, customInstitutions: [], collapsed: true, diaryHeaderLabel: 'Invigilation Diary' }, loadLS(LS.brand, {}));
+if (!branding.logoUrl && !branding.logoDataUrl) branding.logoUrl = 'https://www.factstranscript.in/uploads/universities/Garden-City-University.png';
 branding.campus = '';
 function saveBrand() { try { const copy = { ...branding }; if (copy.logoDataUrl && copy.logoDataUrl.length > 1_500_000) copy.logoDataUrl = ''; delete copy.collapsed; delete copy.campus; saveLS(LS.brand, copy); } catch (e) {} }
 
