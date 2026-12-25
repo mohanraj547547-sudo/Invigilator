@@ -602,11 +602,10 @@ function loadLS(k, f) { try { const v = localStorage.getItem(k); return v ? JSON
 function saveLS(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { console.error('[saveLS] error', k, e); return false; } }
 
 let usersDB = loadLS(LS.users, [
-  { username: 'MohanRaj', role: 'admin' },
-  { username: 'Bharath', role: 'user' },
-  { username: 'Prasad', role: 'user' },
-  { username: 'Shiva', role: 'user' }
+  { username: 'MohanRaj', role: 'admin' }
 ]);
+const removedUsernames = new Set(['bharath', 'prasad', 'shiva']);
+usersDB = usersDB.filter(user => !removedUsernames.has(String(user.username || '').toLowerCase()));
 function saveUsersDB() { return saveLS(LS.users, usersDB); }
 
 const PASSWORD_ITERATIONS = 100000;
